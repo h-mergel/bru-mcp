@@ -3,210 +3,22 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { execSync, spawnSync } from "child_process";
+import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 
-// ---------------------------------------------------------------------------
-// Hilfsfunktionen
-// ---------------------------------------------------------------------------
-
-/** Durchsucht startDir rekursiv und gibt alle gefundenen bruno.json-Pfade zurück. */
-function findBrunoCollections(startDir: string): string[] {
-  const results: string[] = [];
-
-  function walk(dir: string) {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of entries) {
-      if (entry.isFile() && entry.name === "bruno.json") {
-        results.push(path.join(dir, entry.name));
-      }
-      if (
-        entry.isDirectory() &&
-        !entry.name.startsWith(".") &&
-        entry.name !== "node_modules" &&
-        entry.name !== "dist" &&
-        entry.name !== "build"
-      ) {
-        walk(path.join(dir, entry.name));
-      }
-    }
-  }
-
-    // Versteckte Verzeichnisse werden ebenfalls durchsucht (z.B. .bruno)
-  function walkWithHidden(dir: string) {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of entries) {
-      if (entry.isFile() && entry.name === "bruno.json") {
-        results.push(path.join(dir, entry.name));
-      }
-      if (entry.isDirectory() && entry.name !== "node_modules" && entry.name !== "dist") {
-        walkWithHidden(path.join(dir, entry.name));
-      }
-    }
-  }
-
-  walkWithHidden(startDir);
-  return results;
-}
-
-/** Listet alle .bru-Request-Dateien einer Collection auf (ohne Environment-Dateien). */
-function listRequests(collectionDir: string): { path: string; relativePath: string }[] {
-  const results: { path: string; relativePath: string }[] = [];
-
-  function walk(dir: string) {
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-
-    for (const entry of entries) {
-      if (entry.isFile() && entry.name.endsWith(".bru")) {
-        const fullPath = path.join(dir, entry.name);
-        const rel = path.relative(collectionDir, fullPath);
-        // Environment-Dateien (im Ordner environments/) überspringen
-        if (!rel.startsWith("environments" + path.sep) && !rel.startsWith("environments/")) {
-          results.push({ path: fullPath, relativePath: rel });
-        }
-      }
-      if (entry.isDirectory() && entry.name !== "environments") {
-        walk(path.join(dir, entry.name));
-      }
-    }
-  }
-
-  walk(collectionDir);
-  return results.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
-}
-
-/** Gibt alle verfügbaren Environments einer Collection zurück. */
-function listEnvironments(collectionDir: string): string[] {
-  const envDir = path.join(collectionDir, "environments");
-  try {
-    return fs
-      .readdirSync(envDir)
-      .filter((f) => f.endsWith(".bru"))
-      .map((f) => f.replace(/\.bru$/, ""));
-  } catch {
-    return [];
-  }
-}
-
-/** Baut die bru-Kommandozeilenargumente aus den übergebenen Optionen zusammen. */
-interface RunOptions {
-  env?: string;
-  envVars?: Record<string, string>;
-  insecure?: boolean;
-  recursive?: boolean;
-  testsOnly?: boolean;
-  bail?: boolean;
-  tags?: string[];
-  excludeTags?: string[];
-  verbose?: boolean;
-}
-
-function buildBruArgs(target: string, options: RunOptions): string[] {
-  const args = ["run", target];
-
-  if (options.env) {
-    args.push("--env", options.env);
-  }
-  if (options.envVars) {
-    for (const [key, value] of Object.entries(options.envVars)) {
-      args.push("--env-var", `${key}=${value}`);
-    }
-  }
-  if (options.insecure) {
-    args.push("--insecure");
-  }
-  if (options.recursive) {
-    args.push("-r");
-  }
-  if (options.testsOnly) {
-    args.push("--tests-only");
-  }
-  if (options.bail) {
-    args.push("--bail");
-  }
-  if (options.tags && options.tags.length > 0) {
-    args.push("--tags", options.tags.join(","));
-  }
-  if (options.excludeTags && options.excludeTags.length > 0) {
-    args.push("--exclude-tags", options.excludeTags.join(","));
-  }
-  if (options.verbose) {
-    args.push("--verbose");
-  }
-
-  // JSON-Ausgabe erzwingen, damit die Ergebnisse geparst werden können
-  args.push("--format", "json");
-
-  return args;
-}
-
-/** Führt bru aus und gibt das geparste Ergebnis zurück. */
-function runBru(
-  target: string,
-  options: RunOptions,
-  cwd: string
-): { success: boolean; output: string; parsed?: unknown; error?: string } {
-  const bruBin = "bru";
-  const args = buildBruArgs(target, options);
-
-  const result = spawnSync(bruBin, args, {
-    cwd,
-    encoding: "utf8",
-    timeout: 120000,
-    maxBuffer: 10 * 1024 * 1024, // 10 MB
-    shell: true, // Erforderlich auf Windows für .cmd-Wrapper (npm global binaries)
-  });
-
-  const stdout = result.stdout ?? "";
-  const stderr = result.stderr ?? "";
-  const combinedOutput = stdout + (stderr ? `\n--- stderr ---\n${stderr}` : "");
-
-  if (result.error) {
-    return {
-      success: false,
-      output: combinedOutput,
-      error: result.error.message,
-    };
-  }
-
-  // JSON-Ausgabe parsen, falls vorhanden
-  let parsed: unknown = undefined;
-  const jsonMatch = stdout.match(/(\{[\s\S]*\}|\[[\s\S]*\])/);
-  if (jsonMatch) {
-    try {
-      parsed = JSON.parse(jsonMatch[0]);
-    } catch {
-      // kein gültiges JSON — ignorieren
-    }
-  }
-
-  return {
-    success: result.status === 0,
-    output: combinedOutput,
-    parsed,
-  };
-}
+import {
+  findBrunoCollections,
+  listRequests,
+  listEnvironments,
+  isWithinDirectory,
+  buildBruArgs,
+  runBru,
+  type RunOptions,
+} from "./helpers.js";
 
 // ---------------------------------------------------------------------------
-// MCP-Server
+// MCP server
 // ---------------------------------------------------------------------------
 
 const server = new McpServer({
@@ -332,7 +144,7 @@ server.tool(
     const requests = listRequests(collectionPath);
     const environments = listEnvironments(collectionPath);
 
-    // Nach Ordner gruppieren
+    // Group by folder
     const groups: Record<string, string[]> = {};
     for (const req of requests) {
       const folder = path.dirname(req.relativePath);
@@ -418,15 +230,48 @@ server.tool(
       .boolean()
       .optional()
       .describe("Stop after the first failing request. Default: false."),
+    tags: z
+      .array(z.string())
+      .optional()
+      .describe("Only run requests with these tags."),
+    excludeTags: z
+      .array(z.string())
+      .optional()
+      .describe("Exclude requests with these tags."),
     verbose: z
       .boolean()
       .optional()
       .describe("Enable verbose output for debugging. Default: false."),
   },
-  async ({ collectionPath, target, env, envVars, recursive, insecure, testsOnly, bail, verbose }) => {
+  async ({ collectionPath, target, env, envVars, recursive, insecure, testsOnly, bail, tags, excludeTags, verbose }) => {
     if (!fs.existsSync(collectionPath)) {
       return {
         content: [{ type: "text", text: `Collection directory not found: ${collectionPath}` }],
+        isError: true,
+      };
+    }
+
+    const brunoJsonPath = path.join(collectionPath, "bruno.json");
+    if (!fs.existsSync(brunoJsonPath)) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `No bruno.json found in ${collectionPath}. Is this a valid Bruno collection?`,
+          },
+        ],
+        isError: true,
+      };
+    }
+
+    if (!isWithinDirectory(collectionPath, target)) {
+      return {
+        content: [
+          {
+            type: "text",
+            text: `Invalid target path: must be within the collection directory.`,
+          },
+        ],
         isError: true,
       };
     }
@@ -447,11 +292,13 @@ server.tool(
     const options: RunOptions = {
       env,
       envVars: envVars as Record<string, string> | undefined,
-      recursive: recursive ?? false,
-      insecure: insecure ?? false,
-      testsOnly: testsOnly ?? false,
-      bail: bail ?? false,
-      verbose: verbose ?? false,
+      recursive,
+      insecure,
+      testsOnly,
+      bail,
+      tags,
+      excludeTags,
+      verbose,
     };
 
     const result = runBru(target, options, collectionPath);
@@ -462,7 +309,10 @@ server.tool(
 
     return {
       content: [
-        { type: "text", text: `${statusLine}\n\nCommand: bru ${buildBruArgs(target, options).join(" ")}\nCWD: ${collectionPath}\n\n--- Output ---\n${result.output}` },
+        {
+          type: "text",
+          text: `${statusLine}\n\nCommand: bru ${buildBruArgs(target, options).join(" ")}\nCWD: ${collectionPath}\n\n--- Output ---\n${result.output}`,
+        },
         ...(result.parsed
           ? [{ type: "text" as const, text: "--- Parsed JSON Results ---\n" + JSON.stringify(result.parsed, null, 2) }]
           : []),
@@ -544,22 +394,22 @@ server.tool(
       env,
       envVars: envVars as Record<string, string> | undefined,
       recursive: true,
-      insecure: insecure ?? false,
-      testsOnly: testsOnly ?? false,
-      bail: bail ?? false,
+      insecure,
+      testsOnly,
+      bail,
       tags,
       excludeTags,
-      verbose: verbose ?? false,
+      verbose,
     };
 
-    // Gesamte Collection ausführen ("." = Collection-Root als Ziel)
+    // Run the entire collection ("." = collection root as target)
     const result = runBru(".", options, collectionPath);
 
     const statusLine = result.success
       ? "Collection run completed — all requests passed."
       : "Collection run completed — some requests failed.";
 
-    // Zusammenfassung aus dem geparsten JSON extrahieren, falls vorhanden
+    // Extract summary from parsed JSON if available
     let summaryText = "";
     if (result.parsed && typeof result.parsed === "object") {
       const parsed = result.parsed as Record<string, unknown>;
@@ -602,12 +452,24 @@ server.tool(
 );
 
 // ---------------------------------------------------------------------------
-// Server starten
+// Start server
 // ---------------------------------------------------------------------------
 async function main() {
+  // Warn early if the bru CLI is not available
+  const bruCheck = spawnSync("bru", ["--version"], {
+    encoding: "utf8",
+    timeout: 5000,
+    shell: process.platform === "win32",
+  });
+  if (bruCheck.error) {
+    process.stderr.write(
+      "Warning: 'bru' CLI not found in PATH. Install Bruno CLI: https://www.usebruno.com/\n"
+    );
+  }
+
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  // Ausgabe auf stderr, damit das MCP-Protokoll auf stdout nicht gestört wird
+  // Write to stderr so the MCP protocol on stdout is not disturbed
   process.stderr.write("bru-mcp server started\n");
 }
 
