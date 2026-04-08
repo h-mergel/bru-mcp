@@ -1,0 +1,21 @@
+{
+  "name": "bru-mcp",
+  "version": "1.0.0",
+  "description": "MCP server that exposes Bruno CLI (bru) as tools for AI agents",
+  "main": "dist/index.js",
+  "bin": {
+    "bru-mcp": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.10.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}
