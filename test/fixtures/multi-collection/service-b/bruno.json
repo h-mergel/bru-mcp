@@ -1,0 +1,6 @@
+{
+  "version": "1",
+  "name": "service-b-collection",
+  "type": "collection",
+  "ignore": []
+}

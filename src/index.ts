@@ -14,6 +14,7 @@ import {
   isWithinDirectory,
   buildBruArgs,
   runBru,
+  resolveAndValidateCollection,
   type RunOptions,
 } from "./helpers.js";
 
@@ -32,7 +33,8 @@ const server = new McpServer({
 server.tool(
   "bru_find_collections",
   "Find all Bruno API collections (bruno.json files) starting from a directory. " +
-    "Use this first to discover available collections before running requests.",
+    "Use this only when working with multiple collections or when auto-detection fails — " +
+    "single-collection setups are resolved automatically by the other tools.",
   {
     startPath: z
       .string()
@@ -75,7 +77,6 @@ server.tool(
       const requests = listRequests(dir);
       return {
         collectionPath: dir,
-        brunoJson,
         environments: envs,
         requestCount: requests.length,
       };
@@ -85,21 +86,7 @@ server.tool(
       content: [
         {
           type: "text",
-          text:
-            `Found ${collections.length} Bruno collection(s) under ${searchRoot}:\n\n` +
-            details
-              .map(
-                (d) =>
-                  `Collection: ${d.collectionPath}\n` +
-                  `  bruno.json: ${d.brunoJson}\n` +
-                  `  Environments: ${d.environments.length > 0 ? d.environments.join(", ") : "(none)"}\n` +
-                  `  Requests: ${d.requestCount}`
-              )
-              .join("\n\n"),
-        },
-        {
-          type: "text",
-          text: JSON.stringify(details, null, 2),
+          text: JSON.stringify({ collections: details }, null, 2),
         },
       ],
     };
@@ -112,37 +99,39 @@ server.tool(
 server.tool(
   "bru_list_requests",
   "List all request files (.bru) in a Bruno collection, grouped by folder. " +
-    "Also shows available environments.",
+    "Also shows available environments. " +
+    "Provide collectionPath directly (reuse from a previous response to skip detection), " +
+    "or provide startPath to auto-detect the collection.",
   {
     collectionPath: z
       .string()
+      .optional()
       .describe(
-        "Path to the Bruno collection directory (the folder containing bruno.json)."
+        "Path to the Bruno collection directory (the folder containing bruno.json). " +
+          "Reuse from a previous response to skip auto-detection. " +
+          "Takes precedence over startPath."
+      ),
+    startPath: z
+      .string()
+      .optional()
+      .describe(
+        "Directory to search for a Bruno collection. Checks well-known subdirectories " +
+          "(bruno, .bruno, api-tests, api, tests) first, then falls back to a recursive search. " +
+          "Ignored when collectionPath is provided."
       ),
   },
-  async ({ collectionPath }) => {
-    if (!fs.existsSync(collectionPath)) {
+  async ({ collectionPath, startPath }) => {
+    const validation = resolveAndValidateCollection(collectionPath, startPath);
+    if ("error" in validation) {
       return {
-        content: [{ type: "text", text: `Collection directory not found: ${collectionPath}` }],
+        content: [{ type: "text", text: JSON.stringify({ error: validation.error, startPath: startPath ?? process.cwd() }) }],
         isError: true,
       };
     }
+    const resolved = validation.collectionPath;
 
-    const brunoJsonPath = path.join(collectionPath, "bruno.json");
-    if (!fs.existsSync(brunoJsonPath)) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `No bruno.json found in ${collectionPath}. Is this a valid Bruno collection?`,
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    const requests = listRequests(collectionPath);
-    const environments = listEnvironments(collectionPath);
+    const requests = listRequests(resolved);
+    const environments = listEnvironments(resolved);
 
     // Group by folder
     const groups: Record<string, string[]> = {};
@@ -153,31 +142,16 @@ server.tool(
       groups[key].push(req.relativePath);
     }
 
-    let text = `Bruno Collection: ${collectionPath}\n`;
-    text += `Environments: ${environments.length > 0 ? environments.join(", ") : "(none)"}\n`;
-    text += `Total requests: ${requests.length}\n\n`;
-
-    for (const [folder, reqs] of Object.entries(groups)) {
-      text += `[${folder}]\n`;
-      for (const r of reqs) {
-        text += `  ${r}\n`;
-      }
-      text += "\n";
-    }
-
     return {
       content: [
-        { type: "text", text },
         {
           type: "text",
           text: JSON.stringify(
             {
-              collectionPath,
+              collectionPath: resolved,
               environments,
-              requests: requests.map((r) => ({
-                relativePath: r.relativePath,
-                fullPath: r.path,
-              })),
+              requestsByFolder: groups,
+              requests: requests.map((r) => r.relativePath),
             },
             null,
             2
@@ -195,11 +169,26 @@ server.tool(
   "bru_run",
   "Run a specific Bruno request file or folder of requests using the bru CLI. " +
     "Returns full results including HTTP status, response body, and test results. " +
-    "Provide the path relative to the collection directory.",
+    "Provide the path relative to the collection directory. " +
+    "Provide collectionPath directly (reuse from a previous response to skip detection), " +
+    "or provide startPath to auto-detect the collection.",
   {
     collectionPath: z
       .string()
-      .describe("Path to the Bruno collection directory (containing bruno.json)."),
+      .optional()
+      .describe(
+        "Path to the Bruno collection directory (containing bruno.json). " +
+          "Reuse from a previous response to skip auto-detection. " +
+          "Takes precedence over startPath."
+      ),
+    startPath: z
+      .string()
+      .optional()
+      .describe(
+        "Directory to search for a Bruno collection. Checks well-known subdirectories " +
+          "(bruno, .bruno, api-tests, api, tests) first, then falls back to a recursive search. " +
+          "Ignored when collectionPath is provided."
+      ),
     target: z
       .string()
       .describe(
@@ -243,46 +232,39 @@ server.tool(
       .optional()
       .describe("Enable verbose output for debugging. Default: false."),
   },
-  async ({ collectionPath, target, env, envVars, recursive, insecure, testsOnly, bail, tags, excludeTags, verbose }) => {
-    if (!fs.existsSync(collectionPath)) {
+  async ({ collectionPath, startPath, target, env, envVars, recursive, insecure, testsOnly, bail, tags, excludeTags, verbose }) => {
+    const validation = resolveAndValidateCollection(collectionPath, startPath);
+    if ("error" in validation) {
       return {
-        content: [{ type: "text", text: `Collection directory not found: ${collectionPath}` }],
+        content: [{ type: "text", text: JSON.stringify({ error: validation.error, startPath: startPath ?? process.cwd() }) }],
         isError: true,
       };
     }
+    const resolved = validation.collectionPath;
 
-    const brunoJsonPath = path.join(collectionPath, "bruno.json");
-    if (!fs.existsSync(brunoJsonPath)) {
+    if (!isWithinDirectory(resolved, target)) {
       return {
         content: [
           {
             type: "text",
-            text: `No bruno.json found in ${collectionPath}. Is this a valid Bruno collection?`,
+            text: JSON.stringify({ error: "Invalid target path: must be within the collection directory." }),
           },
         ],
         isError: true,
       };
     }
 
-    if (!isWithinDirectory(collectionPath, target)) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `Invalid target path: must be within the collection directory.`,
-          },
-        ],
-        isError: true,
-      };
-    }
-
-    const targetFull = path.join(collectionPath, target);
+    const targetFull = path.join(resolved, target);
     if (!fs.existsSync(targetFull)) {
       return {
         content: [
           {
             type: "text",
-            text: `Target not found: ${targetFull}\n\nUse bru_list_requests to see available requests.`,
+            text: JSON.stringify({
+              error: `Target not found: ${targetFull}`,
+              hint: "Use bru_list_requests to see available requests.",
+              collectionPath: resolved,
+            }),
           },
         ],
         isError: true,
@@ -291,7 +273,7 @@ server.tool(
 
     const options: RunOptions = {
       env,
-      envVars: envVars as Record<string, string> | undefined,
+      envVars,
       recursive,
       insecure,
       testsOnly,
@@ -301,24 +283,25 @@ server.tool(
       verbose,
     };
 
-    const result = runBru(target, options, collectionPath);
-
-    const statusLine = result.success
-      ? "bru run completed successfully."
-      : "bru run finished with failures.";
+    const result = runBru(target, options, resolved);
 
     return {
       content: [
         {
           type: "text",
-          text: `${statusLine}\n\nCommand: bru ${buildBruArgs(target, options).join(" ")}\nCWD: ${collectionPath}\n\n--- Output ---\n${result.output}`,
+          text: JSON.stringify(
+            {
+              collectionPath: resolved,
+              command: `bru ${buildBruArgs(target, options).join(" ")}`,
+              success: result.success,
+              output: result.output,
+              ...(result.parsed ? { results: result.parsed } : {}),
+              ...(result.error ? { error: result.error } : {}),
+            },
+            null,
+            2
+          ),
         },
-        ...(result.parsed
-          ? [{ type: "text" as const, text: "--- Parsed JSON Results ---\n" + JSON.stringify(result.parsed, null, 2) }]
-          : []),
-        ...(result.error
-          ? [{ type: "text" as const, text: `--- Error ---\n${result.error}` }]
-          : []),
       ],
       isError: !result.success,
     };
@@ -331,11 +314,26 @@ server.tool(
 server.tool(
   "bru_run_collection",
   "Run all requests in a Bruno collection recursively. Optionally filter by tags or environment. " +
-    "Returns a summary of all results including pass/fail counts and individual request outcomes.",
+    "Returns a summary of all results including pass/fail counts and individual request outcomes. " +
+    "Provide collectionPath directly (reuse from a previous response to skip detection), " +
+    "or provide startPath to auto-detect the collection.",
   {
     collectionPath: z
       .string()
-      .describe("Path to the Bruno collection directory (containing bruno.json)."),
+      .optional()
+      .describe(
+        "Path to the Bruno collection directory (containing bruno.json). " +
+          "Reuse from a previous response to skip auto-detection. " +
+          "Takes precedence over startPath."
+      ),
+    startPath: z
+      .string()
+      .optional()
+      .describe(
+        "Directory to search for a Bruno collection. Checks well-known subdirectories " +
+          "(bruno, .bruno, api-tests, api, tests) first, then falls back to a recursive search. " +
+          "Ignored when collectionPath is provided."
+      ),
     env: z
       .string()
       .optional()
@@ -369,30 +367,19 @@ server.tool(
       .optional()
       .describe("Enable verbose output. Default: false."),
   },
-  async ({ collectionPath, env, envVars, tags, excludeTags, insecure, testsOnly, bail, verbose }) => {
-    if (!fs.existsSync(collectionPath)) {
+  async ({ collectionPath, startPath, env, envVars, tags, excludeTags, insecure, testsOnly, bail, verbose }) => {
+    const validation = resolveAndValidateCollection(collectionPath, startPath);
+    if ("error" in validation) {
       return {
-        content: [{ type: "text", text: `Collection directory not found: ${collectionPath}` }],
+        content: [{ type: "text", text: JSON.stringify({ error: validation.error, startPath: startPath ?? process.cwd() }) }],
         isError: true,
       };
     }
-
-    const brunoJsonPath = path.join(collectionPath, "bruno.json");
-    if (!fs.existsSync(brunoJsonPath)) {
-      return {
-        content: [
-          {
-            type: "text",
-            text: `No bruno.json found in ${collectionPath}. Is this a valid Bruno collection?`,
-          },
-        ],
-        isError: true,
-      };
-    }
+    const resolved = validation.collectionPath;
 
     const options: RunOptions = {
       env,
-      envVars: envVars as Record<string, string> | undefined,
+      envVars,
       recursive: true,
       insecure,
       testsOnly,
@@ -402,25 +389,14 @@ server.tool(
       verbose,
     };
 
-    // Run the entire collection ("." = collection root as target)
-    const result = runBru(".", options, collectionPath);
-
-    const statusLine = result.success
-      ? "Collection run completed — all requests passed."
-      : "Collection run completed — some requests failed.";
+    const result = runBru(".", options, resolved);
 
     // Extract summary from parsed JSON if available
-    let summaryText = "";
-    if (result.parsed && typeof result.parsed === "object") {
+    let summary: Record<string, unknown> | undefined;
+    if (result.parsed && typeof result.parsed === "object" && !Array.isArray(result.parsed)) {
       const parsed = result.parsed as Record<string, unknown>;
       if ("summary" in parsed) {
-        const summary = parsed.summary as Record<string, unknown>;
-        summaryText =
-          `\n--- Summary ---\n` +
-          `Total:   ${summary.totalRequests ?? "?"}\n` +
-          `Passed:  ${summary.passedRequests ?? "?"}\n` +
-          `Failed:  ${summary.failedRequests ?? "?"}\n` +
-          `Skipped: ${summary.skippedRequests ?? "?"}`;
+        summary = parsed.summary as Record<string, unknown>;
       }
     }
 
@@ -428,23 +404,20 @@ server.tool(
       content: [
         {
           type: "text",
-          text:
-            `${statusLine}${summaryText}\n\n` +
-            `Command: bru ${buildBruArgs(".", options).join(" ")}\n` +
-            `CWD: ${collectionPath}\n\n` +
-            `--- Output ---\n${result.output}`,
+          text: JSON.stringify(
+            {
+              collectionPath: resolved,
+              command: `bru ${buildBruArgs(".", options).join(" ")}`,
+              success: result.success,
+              ...(summary ? { summary } : {}),
+              output: result.output,
+              ...(result.parsed ? { results: result.parsed } : {}),
+              ...(result.error ? { error: result.error } : {}),
+            },
+            null,
+            2
+          ),
         },
-        ...(result.parsed
-          ? [
-              {
-                type: "text" as const,
-                text: "--- Full JSON Results ---\n" + JSON.stringify(result.parsed, null, 2),
-              },
-            ]
-          : []),
-        ...(result.error
-          ? [{ type: "text" as const, text: `--- Error ---\n${result.error}` }]
-          : []),
       ],
       isError: !result.success,
     };

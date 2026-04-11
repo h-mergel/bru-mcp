@@ -33,7 +33,10 @@ var __importStar = (this && this.__importStar) || (function () {
     };
 })();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.CONVENTION_DIRS = void 0;
+exports.resolveCollection = resolveCollection;
 exports.findBrunoCollections = findBrunoCollections;
+exports.resolveAndValidateCollection = resolveAndValidateCollection;
 exports.listRequests = listRequests;
 exports.listEnvironments = listEnvironments;
 exports.isWithinDirectory = isWithinDirectory;
@@ -46,6 +49,45 @@ const path = __importStar(require("path"));
 // ---------------------------------------------------------------------------
 // Helper functions
 // ---------------------------------------------------------------------------
+/**
+ * Well-known subdirectory names where Bruno collections are commonly placed.
+ * Used by resolveCollection to find a collection without a full recursive walk.
+ */
+exports.CONVENTION_DIRS = ["bruno", ".bruno", "api-tests", "api", "tests"];
+/**
+ * Resolves a single Bruno collection directory from a starting path.
+ *
+ * Resolution order:
+ * 1. startDir itself contains bruno.json
+ * 2. One of CONVENTION_DIRS directly under startDir contains bruno.json
+ * 3. Recursive search (findBrunoCollections) — only if exactly one result
+ *
+ * Returns the collection directory path, or undefined if zero or multiple
+ * collections are found (ambiguous).
+ */
+function resolveCollection(startDir) {
+    // Guard: return early if startDir does not exist
+    if (!fs.existsSync(startDir)) {
+        return undefined;
+    }
+    // 1. startDir is already a collection
+    if (fs.existsSync(path.join(startDir, "bruno.json"))) {
+        return startDir;
+    }
+    // 2. Check well-known convention subdirectories
+    for (const name of exports.CONVENTION_DIRS) {
+        const candidate = path.join(startDir, name);
+        if (fs.existsSync(path.join(candidate, "bruno.json"))) {
+            return candidate;
+        }
+    }
+    // 3. Fallback: recursive search — only unambiguous if exactly one result
+    const found = findBrunoCollections(startDir);
+    if (found.length === 1) {
+        return path.dirname(found[0]);
+    }
+    return undefined;
+}
 /**
  * Recursively walks startDir and returns all found bruno.json paths.
  * Skips node_modules, dist, and build directories.
@@ -75,7 +117,37 @@ function findBrunoCollections(startDir) {
     walk(startDir);
     return results;
 }
-/** Lists all .bru request files in a collection (excluding environment files). */
+/**
+ * Resolves and validates a Bruno collection directory from either an explicit
+ * collectionPath or an auto-detected path starting from startPath.
+ *
+ * Returns `{ collectionPath: string }` on success, or `{ error: string }` when:
+ * - No collection could be resolved (missing, ambiguous, or invalid path)
+ * - The resolved directory does not exist
+ * - The resolved directory does not contain a bruno.json
+ */
+function resolveAndValidateCollection(collectionPath, startPath) {
+    let resolved = collectionPath;
+    if (!resolved) {
+        const base = startPath ?? process.cwd();
+        resolved = resolveCollection(base);
+        if (!resolved) {
+            return {
+                error: "No unique Bruno collection found. " +
+                    "Provide collectionPath directly or use bru_find_collections to see all available collections.",
+            };
+        }
+    }
+    if (!fs.existsSync(resolved)) {
+        return { error: `Collection directory not found: ${resolved}` };
+    }
+    if (!fs.existsSync(path.join(resolved, "bruno.json"))) {
+        return {
+            error: `No bruno.json found in ${resolved}. Is this a valid Bruno collection?`,
+        };
+    }
+    return { collectionPath: resolved };
+}
 function listRequests(collectionDir) {
     const results = [];
     function walk(dir) {

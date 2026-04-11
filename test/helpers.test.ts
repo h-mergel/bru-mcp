@@ -9,12 +9,18 @@ import {
   findBrunoCollections,
   listRequests,
   listEnvironments,
+  resolveCollection,
+  resolveAndValidateCollection,
+  CONVENTION_DIRS,
 } from "../src/helpers.js";
 
 const FIXTURES = path.join(process.cwd(), "test", "fixtures");
 const SAMPLE_COLLECTION = path.join(FIXTURES, "sample-collection");
 const NO_COLLECTION = path.join(FIXTURES, "no-collection");
 const EMPTY_DIR = path.join(FIXTURES, "empty-dir");
+const CONVENTION_TEST = path.join(FIXTURES, "convention-test");
+const MULTI_COLLECTION = path.join(FIXTURES, "multi-collection");
+const FALLBACK_TEST = path.join(FIXTURES, "fallback-test");
 
 // ---------------------------------------------------------------------------
 // extractJson
@@ -317,5 +323,96 @@ describe("listEnvironments", () => {
   it("returns an empty array when no environments/ folder exists", () => {
     const envs = listEnvironments(EMPTY_DIR);
     assert.deepEqual(envs, []);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// resolveCollection
+// ---------------------------------------------------------------------------
+describe("resolveCollection", () => {
+  it("resolves when startDir itself is a collection", () => {
+    const result = resolveCollection(SAMPLE_COLLECTION);
+    assert.equal(result, SAMPLE_COLLECTION);
+  });
+
+  it("resolves via convention directory 'bruno/'", () => {
+    const result = resolveCollection(CONVENTION_TEST);
+    assert.equal(result, path.join(CONVENTION_TEST, "bruno"));
+  });
+
+  it("resolves via recursive fallback when no convention path matches", () => {
+    // fallback-test has no bruno.json at root and no convention dir,
+    // but has exactly one collection under custom-api/
+    const result = resolveCollection(FALLBACK_TEST);
+    assert.equal(result, path.join(FALLBACK_TEST, "custom-api"));
+  });
+
+  it("returns undefined for an empty directory", () => {
+    const result = resolveCollection(EMPTY_DIR);
+    assert.equal(result, undefined);
+  });
+
+  it("returns undefined when multiple collections are found (ambiguous)", () => {
+    // multi-collection has both service-a/ and service-b/ with bruno.json
+    const result = resolveCollection(MULTI_COLLECTION);
+    assert.equal(result, undefined);
+  });
+
+  it("CONVENTION_DIRS contains expected well-known names", () => {
+    assert.ok(CONVENTION_DIRS.includes("bruno"));
+    assert.ok(CONVENTION_DIRS.includes(".bruno"));
+    assert.ok(CONVENTION_DIRS.includes("api-tests"));
+    assert.ok(CONVENTION_DIRS.includes("api"));
+    assert.ok(CONVENTION_DIRS.includes("tests"));
+  });
+
+  it("returns undefined for a non-existent startDir", () => {
+    const result = resolveCollection("/nonexistent/path/xyz-does-not-exist");
+    assert.equal(result, undefined);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// resolveAndValidateCollection
+// ---------------------------------------------------------------------------
+describe("resolveAndValidateCollection", () => {
+  it("returns collectionPath when explicit collectionPath is valid", () => {
+    const result = resolveAndValidateCollection(SAMPLE_COLLECTION, undefined);
+    assert.deepEqual(result, { collectionPath: SAMPLE_COLLECTION });
+  });
+
+  it("auto-resolves from startPath when collectionPath is omitted", () => {
+    const result = resolveAndValidateCollection(undefined, CONVENTION_TEST);
+    assert.deepEqual(result, { collectionPath: path.join(CONVENTION_TEST, "bruno") });
+  });
+
+  it("returns error when explicit collectionPath does not exist", () => {
+    const result = resolveAndValidateCollection("/nonexistent/collection", undefined);
+    assert.ok("error" in result);
+    assert.ok((result as { error: string }).error.includes("not found"));
+  });
+
+  it("returns error when explicit collectionPath has no bruno.json", () => {
+    const result = resolveAndValidateCollection(EMPTY_DIR, undefined);
+    assert.ok("error" in result);
+    assert.ok((result as { error: string }).error.includes("bruno.json"));
+  });
+
+  it("returns error when no collection is found via startPath", () => {
+    const result = resolveAndValidateCollection(undefined, EMPTY_DIR);
+    assert.ok("error" in result);
+    assert.ok((result as { error: string }).error.includes("No unique Bruno collection found"));
+  });
+
+  it("returns error when multiple collections found (ambiguous startPath)", () => {
+    const result = resolveAndValidateCollection(undefined, MULTI_COLLECTION);
+    assert.ok("error" in result);
+    assert.ok((result as { error: string }).error.includes("No unique Bruno collection found"));
+  });
+
+  it("falls back to cwd auto-detection when both arguments are undefined", () => {
+    // This test just verifies the call doesn't throw; the result depends on cwd contents.
+    const result = resolveAndValidateCollection(undefined, undefined);
+    assert.ok("collectionPath" in result || "error" in result);
   });
 });
