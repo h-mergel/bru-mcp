@@ -96,15 +96,11 @@ Add the server to your OpenCode MCP configuration (`.opencode/config.json` or th
 
 ## Tools
 
-The server exposes four tools that form a natural workflow:
-
-```
-bru_find_collections  →  bru_list_requests  →  bru_run / bru_run_collection
-```
+The server exposes four tools. For single-collection setups, **auto-detection runs automatically** — just call `bru_list_requests`, `bru_run`, or `bru_run_collection` directly and the collection is resolved from the current working directory. Use `bru_find_collections` only when multiple collections are present or auto-detection fails.
 
 ### `bru_find_collections`
 
-Recursively scans a directory for Bruno collections (identified by `bruno.json` files). Use this first to discover what collections are available.
+Recursively scans a directory for Bruno collections (identified by `bruno.json` files). Use this only when working with multiple collections or when auto-detection fails.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -116,11 +112,12 @@ Recursively scans a directory for Bruno collections (identified by `bruno.json` 
 
 ### `bru_list_requests`
 
-Lists all `.bru` request files in a collection, grouped by folder. Also shows available environments.
+Lists all `.bru` request files in a collection, grouped by folder. Also shows available environments. The collection is auto-detected if `collectionPath` is omitted.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `collectionPath` | string | Yes | Path to the Bruno collection directory (the folder containing `bruno.json`). |
+| `collectionPath` | string | No | Path to the Bruno collection directory (the folder containing `bruno.json`). Reuse from a previous response to skip auto-detection. Takes precedence over `startPath`. |
+| `startPath` | string | No | Directory to search for a Bruno collection. Checks well-known subdirectories (`bruno`, `.bruno`, `api-tests`, `api`, `tests`) first, then falls back to a recursive search. Defaults to the current working directory. |
 
 **Returns:** A grouped list of requests and available environments, plus a structured JSON representation.
 
@@ -128,11 +125,12 @@ Lists all `.bru` request files in a collection, grouped by folder. Also shows av
 
 ### `bru_run`
 
-Runs a specific request file or folder within a collection using the `bru` CLI.
+Runs a specific request file or folder within a collection using the `bru` CLI. The collection is auto-detected if `collectionPath` is omitted.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `collectionPath` | string | Yes | Path to the Bruno collection directory. |
+| `collectionPath` | string | No | Path to the Bruno collection directory. Reuse from a previous response to skip auto-detection. Takes precedence over `startPath`. |
+| `startPath` | string | No | Directory to search for a Bruno collection. Defaults to the current working directory. |
 | `target` | string | Yes | Relative path to a `.bru` file or subfolder (e.g. `cards/find-cards.bru` or `cards`). |
 | `env` | string | No | Environment name to use (e.g. `dev`, `prod`). Must exist in `environments/`. |
 | `envVars` | object | No | Key-value pairs to override environment variables (e.g. `{"baseUrl": "http://localhost:3000"}`). |
@@ -150,11 +148,12 @@ Runs a specific request file or folder within a collection using the `bru` CLI.
 
 ### `bru_run_collection`
 
-Runs all requests in a collection recursively. Supports tag filtering and all the same options as `bru_run` (except `target` and `recursive`, which are implicit).
+Runs all requests in a collection recursively. Supports tag filtering and all the same options as `bru_run` (except `target` and `recursive`, which are implicit). The collection is auto-detected if `collectionPath` is omitted.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `collectionPath` | string | Yes | Path to the Bruno collection directory. |
+| `collectionPath` | string | No | Path to the Bruno collection directory. Reuse from a previous response to skip auto-detection. Takes precedence over `startPath`. |
+| `startPath` | string | No | Directory to search for a Bruno collection. Defaults to the current working directory. |
 | `env` | string | No | Environment name to use. |
 | `envVars` | object | No | Key-value pairs to override environment variables. |
 | `tags` | string[] | No | Only run requests with these tags. |
@@ -175,7 +174,7 @@ npm run build
 # Watch mode (recompiles on changes)
 npm run dev
 
-# Run tests (builds first, then runs all 45 unit tests)
+# Run tests (builds first)
 npm test
 ```
 
@@ -187,20 +186,8 @@ bru-mcp/
 │   ├── helpers.ts       # Pure helper functions (collection discovery, arg building, JSON extraction)
 │   └── index.ts         # MCP server setup and tool definitions
 ├── test/
-│   ├── helpers.test.ts  # Unit tests for all helper functions (45 tests across 6 suites)
+│   ├── helpers.test.ts  # Unit tests for all helper functions
 │   └── fixtures/        # Static Bruno collections used by tests
-│       ├── sample-collection/
-│       │   ├── bruno.json
-│       │   ├── environments/
-│       │   │   ├── dev.bru
-│       │   │   └── prod.bru
-│       │   ├── root-request.bru
-│       │   ├── cards/
-│       │   │   ├── find-cards.bru
-│       │   │   └── create-card.bru
-│       │   └── nested/deep/nested-request.bru
-│       ├── no-collection/   # node_modules/, dist/, build/ — must be ignored by findBrunoCollections
-│       └── empty-dir/       # edge-case: no .bru files
 ├── dist/src/            # Compiled output (committed to repo for npx usage)
 ├── package.json
 ├── tsconfig.json
